@@ -134,12 +134,12 @@ class apiclient(Container["apiclient"]):
                 if request.crypted else str(self.viewer_id)
             )
             return (
-                apiclient._pack(request.dict(by_alias=True), key)
+                apiclient._pack(request.model_dump(by_alias=True), key)
                 if request.crypted
-                else request.json(by_alias=True).encode('utf8')
+                else request.model_dump_json(by_alias=True).encode('utf8')
             )
 
-        payload = request.dict(by_alias=True, exclude_none=True)
+        payload = request.model_dump(by_alias=True, exclude_none=True)
         viewer_id = str(self.viewer_id or self._sdk.viewer_id)
         payload['viewer_id'] = b64encode(
             apiclient._encrypt(viewer_id.encode('utf-8'), key, self._request_iv)
@@ -234,7 +234,7 @@ class apiclient(Container["apiclient"]):
             self.active_server = (self.active_server + 1) % len(self.servers)
             raise NetworkException from ex
 
-        cls = request.__class__.__orig_bases__[0].__args__[0]
+        cls = request.response_type
 
         response1 = apiclient._no_null_key(response0)
 
@@ -242,17 +242,17 @@ class apiclient(Container["apiclient"]):
             with open('req.log', 'a') as fp:
                 fp.write(f'{self.user_name} requested {request.__class__.__name__} at /{request.url}\n')
                 fp.write(json.dumps(apiclient._safe_for_log(self._headers), indent=4, ensure_ascii=False) + '\n')
-                fp.write(json.dumps(apiclient._safe_for_log(json.loads(request.json(by_alias=True))), indent=4, ensure_ascii=False) + '\n')
+                fp.write(json.dumps(apiclient._safe_for_log(json.loads(request.model_dump_json(by_alias=True))), indent=4, ensure_ascii=False) + '\n')
                 fp.write(f'response from {urlroot}\n')
                 fp.write(json.dumps(apiclient._safe_for_log(dict(resp.headers)), indent=4, ensure_ascii=False) + '\n')
                 fp.write(json.dumps(apiclient._safe_for_log(response0), indent=4, ensure_ascii=False) + '\n')
 
-        response: Response[TResponse] = Response[cls].parse_obj(response1)
+        response: Response[TResponse] = Response[cls].model_validate(response1)
 
         # with open('req.log', 'a') as fp:
            # fp.write(f'{self.name} requested {request.__class__.__name__} at /{request.url}\n')
-           # fp.write(json.dumps(json.loads(request.json(by_alias=True)), indent=4, ensure_ascii=False) + '\n')
-           # fp.write(json.dumps(json.loads(response.json(by_alias=True)), indent=4, ensure_ascii=False) + '\n')
+           # fp.write(json.dumps(json.loads(request.model_dump_json(by_alias=True)), indent=4, ensure_ascii=False) + '\n')
+           # fp.write(json.dumps(json.loads(response.model_dump_json(by_alias=True)), indent=4, ensure_ascii=False) + '\n')
 
         if response.data_headers.servertime:
             apiclient._server_time = response.data_headers.servertime
@@ -311,7 +311,7 @@ class apiclient(Container["apiclient"]):
             logger.error(f'pcrclient: /{request.url} api failed={response.data_headers.result_code} {response.data.server_error}')
             logger.error(f'{self.user_name} requested {request.__class__.__name__} at /{request.url}\n')
             logger.error(json.dumps(apiclient._safe_for_log(self._headers), indent=4, ensure_ascii=False) + '\n')
-            logger.error(json.dumps(apiclient._safe_for_log(json.loads(request.json(by_alias=True))), indent=4, ensure_ascii=False) + '\n')
+            logger.error(json.dumps(apiclient._safe_for_log(json.loads(request.model_dump_json(by_alias=True))), indent=4, ensure_ascii=False) + '\n')
             logger.error(f'response from {urlroot}\n')
             logger.error(json.dumps(apiclient._safe_for_log(dict(resp.headers)), indent=4, ensure_ascii=False) + '\n')
             logger.error(json.dumps(apiclient._safe_for_log(response0), indent=4, ensure_ascii=False) + '\n')
