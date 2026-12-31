@@ -18,6 +18,7 @@ from ..module.accountmgr import Account, AccountManager, instance as usermgr, Ac
     PermissionLimitedException, UserDisabledException, UserException
 from ..util.draw import instance as drawer
 from ..util.logger import instance as logger
+from ..tw import hooks as tw_hooks  # [tw]
 
 APP_VERSION_MAJOR = 1
 APP_VERSION_MINOR = 9
@@ -327,6 +328,8 @@ class HttpServer:
         async def update_account(account: Account):
             if request.method == "PUT":
                 data = await request.get_json()
+                err = await tw_hooks.on_account_update(account.data, data)  # [tw]
+                if err: return err, 400  # [tw]
                 if 'username' in data:
                     account.data.username = data['username']
                 if 'password' in data and data['password'] != '*' * 8:

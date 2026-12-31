@@ -117,6 +117,7 @@ sv = Service(
 @on_startup
 async def init():
     await db_start()
+    from .autopcr.tw.db import schedule_warmup; schedule_warmup()  # [tw]
     from .autopcr.module.crons import queue_crons
     queue_crons()
 

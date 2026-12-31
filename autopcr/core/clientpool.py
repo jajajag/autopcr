@@ -238,7 +238,7 @@ class ClientPool:
             client.need_refresh = True
             client.session.sdk = sdk
         else:
-            client = PoolClientWrapper(self, sdk)
+            client = getattr(sdk, 'pool_client_cls', PoolClientWrapper)(self, sdk)  # [tw]
         return client
 
 instance = ClientPool()

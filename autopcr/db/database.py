@@ -3223,4 +3223,5 @@ class database():
         ids.append(0)
         return sorted(ids)
 
-db = database()
+db = database()  # [tw]
+from ..tw.region import route_db; db = route_db(db)  # [tw]

@@ -21,6 +21,7 @@ import traceback
 from ..core.clientpool import instance as clientpool, PoolClientWrapper
 from ..sdk.sdkclients import create
 from ..util.logger import instance as logger
+from ..tw import hooks as tw_hooks  # [tw]
 
 class AccountException(Exception):
     pass
@@ -87,9 +88,15 @@ class Account(ModuleManager):
         return self
 
     async def __aenter__(self):
-        return await self._do_aenter()
+        await tw_hooks.enter_account(self)  # [tw]
+        try:  # [tw]
+            return await self._do_aenter()
+        except BaseException:  # [tw]
+            tw_hooks.exit_account(self)  # [tw]
+            raise  # [tw]
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
+        tw_hooks.exit_account(self)  # [tw]
         if not self.readonly:
             await super().__aexit__(exc_type, exc_val, exc_tb)
             if self.data != self.old_data:
@@ -543,3 +550,4 @@ class UserManager:
                 yield fn
 
 instance = UserManager(os.path.join(CONFIG_PATH))
+tw_hooks.install()  # [tw]
