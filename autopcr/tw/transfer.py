@@ -203,10 +203,6 @@ async def _post(
     data_headers = obj.get('data_headers') or {}
     _update_res_ver(state, data_headers)
 
-    sid = data_headers.get('sid')
-    if sid:
-        state.sid = str(sid)
-
     result_code = data_headers.get('result_code')
     if result_code != 1:
         msg = _extract_error_message(obj)
