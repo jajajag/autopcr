@@ -108,13 +108,12 @@ def main() -> None:
     parser.add_argument('--alias', default='台服账号')
     args = parser.parse_args()
     info = load_xml(args.playerprefs)
+    password_field = f"{info['UDID']}:{info['VIEWER_ID']}:{info['TW_SERVER_ID']}"
     print('\t'.join((
         args.alias,
         info['SHORT_UDID'],
-        info['UDID'],
+        password_field,
         '台服',
-        info['VIEWER_ID'],
-        info['TW_SERVER_ID'],
     )))
 
 

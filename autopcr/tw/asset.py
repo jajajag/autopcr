@@ -16,7 +16,11 @@ from typing import Iterable, Union
 
 import UnityPy
 from UnityPy.enums import ClassIDType
-from UnityPy.helpers import ArchiveStorageManager
+
+try:
+    from UnityPy.helpers import ArchiveStorageManager
+except ImportError:
+    ArchiveStorageManager = None
 
 
 TW_RESOURCE_BASE_URL = "https://img-pc.so-net.tw"
@@ -25,9 +29,6 @@ TW_ROOT_MANIFEST = "manifest/manifest_assetmanifest"
 
 _MD5_RE = re.compile(r"[0-9a-fA-F]{32}")
 _XXHASH64_RE = re.compile(r"[0-9a-fA-F]{16}")
-# UnityPy stores its fallback version and China-bundle key in process globals.
-# CN's asset manager shares this lock so a TW update cannot change that state
-# midway through another region's bundle read.
 UNITYPY_LOCK = threading.Lock()
 
 
@@ -133,7 +134,7 @@ def find_tw_master_manifests(
         if entry.name.startswith("manifest/masterdata")
         and entry.name.endswith("_assetmanifest")
     ]
-    # New clients may publish masterdata2 alongside the legacy manifest.
+
     def generation(entry: TwManifestEntry) -> tuple[int, str]:
         match = re.search(r"/masterdata(\d*)_assetmanifest$", entry.name)
         return (int(match.group(1) or 0) if match else -1, entry.name)
@@ -181,36 +182,34 @@ def extract_tw_master_database(
 ) -> bytes:
     """Extract the raw SQLite TextAsset from a verified TW AssetBundle.
 
-    UnityPy keeps its fallback Unity version and China-bundle key in module
-    globals.  Serialize and restore that state so CN asset reads remain
-    unaffected even when regional accounts run concurrently.
+    Compatible with both UnityPy 1.10.x (upstream) and 1.25+. If extraction
+    fails on Unity 6000 bundles with older UnityPy, callers fall back to the
+    decoded Expugn mirror.
     """
-
-    parsed_version = tuple(
-        int(part)
-        for part in re.findall(
-            r"\d+", str(getattr(UnityPy, "__version__", "0"))
-        )[:3]
-    )
-    version_parts = (parsed_version + (0, 0, 0))[:3]
-    if version_parts < (1, 25, 0):
-        raise RuntimeError(
-            "UnityPy >= 1.25.0 is required for TW Unity 6000 bundles"
-        )
 
     decrypt_key = _assetbundle_key(key)
     fallback_version = unity_version or os.getenv(
         "AUTOPCR_TW_UNITY_VERSION", "6000.0.58f2"
     )
-    # UnityPy accepts a filesystem path as str, but not pathlib.Path on
-    # Windows even though both satisfy os.PathLike.
     source = os.fspath(bundle) if isinstance(bundle, os.PathLike) else bundle
     with UNITYPY_LOCK:
-        previous_version = UnityPy.config.FALLBACK_UNITY_VERSION
-        previous_key = ArchiveStorageManager.DECRYPT_KEY
+        previous_version = getattr(
+            UnityPy.config, "FALLBACK_UNITY_VERSION", None
+        )
+        has_decrypt_attr = (
+            ArchiveStorageManager is not None
+            and hasattr(ArchiveStorageManager, "DECRYPT_KEY")
+        )
+        previous_key = (
+            getattr(ArchiveStorageManager, "DECRYPT_KEY", None)
+            if has_decrypt_attr
+            else None
+        )
         try:
             UnityPy.config.FALLBACK_UNITY_VERSION = fallback_version
-            if decrypt_key is not None:
+            if decrypt_key is not None and hasattr(
+                UnityPy, "set_assetbundle_decrypt_key"
+            ):
                 UnityPy.set_assetbundle_decrypt_key(decrypt_key)
             environment = UnityPy.load(source)
             for obj in environment.objects:
@@ -225,8 +224,6 @@ def extract_tw_master_database(
                         getattr(asset, "script", None),
                     )
                     if isinstance(script, str):
-                        # UnityPy 1.25 exposes TextAsset.m_Script as text and
-                        # decodes arbitrary bytes with surrogateescape.
                         database = script.encode("utf-8", "surrogateescape")
                     elif script is not None:
                         database = bytes(script)
@@ -240,6 +237,8 @@ def extract_tw_master_database(
                         )
                     return database
         finally:
-            UnityPy.config.FALLBACK_UNITY_VERSION = previous_version
-            ArchiveStorageManager.DECRYPT_KEY = previous_key
+            if previous_version is not None:
+                UnityPy.config.FALLBACK_UNITY_VERSION = previous_version
+            if has_decrypt_attr:
+                setattr(ArchiveStorageManager, "DECRYPT_KEY", previous_key)
     raise ValueError("TW master AssetBundle contains no 'master' TextAsset")

@@ -1,4 +1,5 @@
 from collections import Counter
+from pydantic import PrivateAttr
 from .base import Component, RequestHandler
 from .apiclient import apiclient
 from ..model.modelbase import *
@@ -8,13 +9,12 @@ from ..model.common import *
 from ..model.custom import EffectiveUnitData, ItemType
 import json, base64, gzip
 from ..db.assetmgr import instance as assetmgr
-from ..db.dbmgr import get_dbmgr
+from ..db.dbmgr import instance as dbmgr
 from ..db.database import db
 from ..db.models import ItemDatum, TrainingQuestDatum
 from ..util.linq import flow
+from ..util.logger import instance as logger
 from asyncio import Lock
-from .region import get_region
-from pydantic import PrivateAttr
 
 _data_lck = Lock()
 
@@ -79,9 +79,6 @@ class datamgr(BaseModel, Component[apiclient]):
     alces_appear_story_flag: int = 0
     alces_receive_tutorial_item_flag: int = 0
     unit_role_gacha_exec_count: int = 0
-    battlepass_info: Dict[int, UserBattlepassInfo] = {}
-    is_battlepass_mission_receive_auto: bool = False
-    is_battlepass_level_receive_auto: bool = False
 
     def __setstate__(self, state):
         if PYDANTIC_V2 and not isinstance(state.get("__pydantic_fields_set__"), set):
@@ -89,20 +86,13 @@ class datamgr(BaseModel, Component[apiclient]):
         super().__setstate__(state)
 
     @staticmethod
-    async def try_update_database(ver: int, region: str = None):
-        region = region or get_region()
+    async def try_update_database(ver: int):
         async with _data_lck:
-            manager = get_dbmgr(region)
-            if region != 'cn':
-                # Regional mirror databases are loaded by dbstart.ensure_database.
-                if manager.ver:
-                    db.get(region).update(manager)
-                return
             if not assetmgr.ver or assetmgr.ver < ver:
                 assetmgr.set_version(ver)
-            if not manager.ver or manager.ver < assetmgr.ver:
-                await manager.update_db(assetmgr)
-                db.get(region).update(manager)
+            if not dbmgr.ver or dbmgr.ver < assetmgr.ver: 
+                await dbmgr.update_db(assetmgr)
+                db.update(dbmgr)
 
     def update_stamina_recover(self):
         max_stamina = db.team_info[self.team_level].max_stamina
@@ -153,20 +143,7 @@ class datamgr(BaseModel, Component[apiclient]):
         return campaign_list[campaign]()
 
     def get_campaign_times(self, condition_func) -> int:
-        # The live server can advertise a newly opened campaign before the
-        # regional master-data mirror publishes its campaign_schedule row.
-        # Unknown campaigns have no trustworthy category or multiplier, so
-        # ignore them conservatively instead of failing every campaign check.
-        campaign_schedule = db.campaign_schedule
-        times = [
-            db.get_campaign_times(campaign_id)
-            for campaign_id in (self.campaign_list or [])
-            if campaign_id in campaign_schedule
-            and condition_func(campaign_id)
-            and db.is_level_effective_scope_in_campaign(
-                self.team_level, campaign_id
-            )
-        ]
+        times = [db.get_campaign_times(campaign_id) for campaign_id in self.campaign_list if condition_func(campaign_id) and db.is_level_effective_scope_in_campaign(self.team_level, campaign_id)]
         if not times:
             return 0
         times = max(times)
@@ -189,6 +166,28 @@ class datamgr(BaseModel, Component[apiclient]):
 
     def get_dungeon_mana_campaign_times(self) -> int:
         return self.get_campaign_times(db.is_dungeon_mana_campaign) // 1000
+
+    def get_quest_daily_limit(self, quest: int) -> int:
+        """每轮挑战上限，首次挑战和重置后均计入次数庆典。"""
+        if db.is_abyss_quest(quest):
+            return self.settings.abyss.daily_clear_limit_count
+        if db.is_talent_quest(quest):
+            base = self.settings.talent_quest.daily_clear_limit_count
+            category = eCampaignCategory.CHALLENGE_NUM_TALENT_QUEST
+        else:
+            base = db.quest_info[quest].daily_limit
+            if db.is_hard_quest(quest):
+                category = eCampaignCategory.CHALLENGE_NUM_HARD
+            elif db.is_very_hard_quest(quest):
+                category = eCampaignCategory.CHALLENGE_NUM_VERY_HARD
+            else:
+                return base
+
+        # 次数庆典的 value 是追加次数，直接使用原值。
+        return base + self.get_campaign_times(
+            lambda cid: db.campaign_schedule[cid].campaign_category == category
+            and db.is_quest_effective_scope_in_campaign(quest, cid)
+        )
 
     def get_quest_stamina_half_campaign_times(self, quest: int) -> int:
         func = lambda campaign_id: \
@@ -569,9 +568,27 @@ class datamgr(BaseModel, Component[apiclient]):
     def update_inventory(self, item: InventoryInfo):
         token = (item.type, item.id)
         if token == db.mana:
-            self.gold.gold_id_free = item.stock
+            if item.stock is not None:
+                self.gold.gold_id_free = item.stock
+            else:
+                gained = item.received if item.received is not None else item.count
+                if gained is None:
+                    logger.warning('Unhandled mana inventory update: %s', item)
+                elif self.gold and self.gold.gold_id_free is not None:
+                    self.gold.gold_id_free += gained
+                else:
+                    logger.warning('Skipped mana inventory increment because current stock is None: %s', item)
         elif token == db.jewel:
-            self.jewel.free_jewel = item.stock
+            if item.stock is not None:
+                self.jewel.free_jewel = item.stock
+            else:
+                gained = item.received if item.received is not None else item.count
+                if gained is None:
+                    logger.warning('Unhandled jewel inventory update: %s', item)
+                elif self.jewel and self.jewel.free_jewel is not None:
+                    self.jewel.free_jewel += gained
+                else:
+                    logger.warning('Skipped jewel inventory increment because current stock is None: %s', item)
         elif item.type == eInventoryType.Unit:
             self.unit[item.id] = item.unit_data
             if item.id not in self.unit_love_data:
@@ -580,17 +597,34 @@ class datamgr(BaseModel, Component[apiclient]):
                 self.unit_love_data[unit_id].chara_id = unit_id
                 self.unit_love_data[unit_id].chara_love = 0
                 self.unit_love_data[unit_id].love_level = 0
-        elif item.type == eInventoryType.ExtraEquip and item.ex_equip:
-            self.ex_equips[item.ex_equip.serial_id] = item.ex_equip
+        elif item.type == eInventoryType.ExtraEquip:
+            if item.ex_equip is not None:
+                self.ex_equips[item.ex_equip.serial_id] = item.ex_equip
+            elif item.stock is None and (item.received is not None or item.count is not None):
+                pass  # EX装备满仓进礼物箱或自动分解时不返回ex_equip实例
+            else:
+                logger.warning('Unhandled ExtraEquip inventory update: %s', item)
         elif item.type == eInventoryType.CaravanDish:
             if item.stock is not None:
                 self.caravan_dishes[item.id] = item.stock
             elif item.received is not None:
                 self.caravan_dishes[item.id] += item.received
-            else:
+            elif item.count is not None:
                 self.caravan_dishes[item.id] += item.count
+            else:
+                logger.warning('Unhandled CaravanDish inventory update: %s', item)
         else:
-            self.inventory[token] = item.stock
+            if item.stock is not None:
+                self.inventory[token] = item.stock
+            else:
+                gained = item.received if item.received is not None else item.count
+                current = self.get_inventory(token)
+                if gained is None:
+                    logger.warning('Unhandled inventory update: %s', item)
+                elif current is not None:
+                    self.set_inventory(token, current + gained)
+                else:
+                    logger.warning('Skipped inventory increment because current stock is None: %s', item)
 
     def recover_max_time(self, quest: int) -> int:
         if db.is_normal_quest(quest):

@@ -2,7 +2,7 @@ from ..model.models import *
 from .apiclient import apiclient
 from .sdkclient import sdkclient
 from .sessionmgr import sessionmgr
-from .misc import errorhandler, mutexhandler, regionhandler
+from .misc import errorhandler, mutexhandler
 from .datamgr import datamgr
 from ..db.database import db
 from typing import Callable, Tuple, Union, Optional
@@ -26,7 +26,6 @@ class pcrclient(apiclient):
         self.register(self.data)
         self.register(self.session)
         self.register(mutexhandler())
-        self.register(regionhandler(sdk.region))
 
     def set_config(self, config: dict):
         self._base_keys = config
@@ -112,15 +111,7 @@ class pcrclient(apiclient):
         return await self.request(req)
 
     async def alces_exec(self, serial_id: int, exec_type: int = 1):
-        # Request construction happens before the regional request handler
-        # enters its ContextVar scope, so use the client's SDK directly.
-        if self._sdk.is_tw:
-            req = TwAlcesExecRequest()
-            # TW uses 1 for a fresh roll and 2 when replacing a pending
-            # result.  This client always fixes/cancels the pending result
-            # before the next roll, so ex_equip_rainbow_enchance is type 1.
-        else:
-            req = AlcesExecSubStatusRequest()
+        req = AlcesExecSubStatusRequest()
         req.serial_id = serial_id
         req.current_alces_point = self.data.get_inventory((eInventoryType.Item, 26202))
         req.current_gold = self.data.get_mana()
@@ -371,21 +362,6 @@ class pcrclient(apiclient):
         req = SeasonPassMissionAcceptRequest()
         req.season_id = season_id
         req.mission_id = mission_id
-        return await self.request(req)
-
-    async def battlepass_top(self):
-        return await self.request(BattlepassTopRequest())
-
-    async def battlepass_receive_mission_reward(self, season_id: int, mission_id_list: List[int]):
-        req = BattlepassReceiveMissionRewardRequest()
-        req.season_id = season_id
-        req.mission_id_list = mission_id_list
-        return await self.request(req)
-
-    async def battlepass_receive_level_reward(self, season_id: int, target_level: int):
-        req = BattlepassReceiveLevelRewardRequest()
-        req.season_id = season_id
-        req.target_level = target_level
         return await self.request(req)
 
     async def unit_unlock_redeem_unit(self, unit_id: int):
@@ -738,10 +714,6 @@ class pcrclient(apiclient):
         req = GachaIndexRequest()
         return await self.request(req)
 
-    async def get_gacha_resident_index(self):
-        req = GachaMonthlyIndexRequest()
-        return await self.request(req)
-
     async def gacha_select_prize(self, prizegacha_id: int, item_id: int):
         req = GachaSelectPrizeRequest()
         req.prizegacha_id = prizegacha_id
@@ -1075,10 +1047,10 @@ class pcrclient(apiclient):
         req.request_flag = request_flag
         return await self.request(req)
 
-    async def room_level_up_item(self, floor_number: int, item: RoomUserItem):
-        req = RoomLevelUpStartRequest()
-        req.floor_number = floor_number
-        req.serial_id = item.serial_id
+    async def room_level_up_item(self, item: RoomUserItem):
+        req = RoomMultiLevelUpRequest(level_up_list=[
+            ItemLevelUpData(serial_id=item.serial_id, after_level=item.room_item_level + 1)
+        ])
         return await self.request(req)
 
     async def draw_chara_fortune(self):
@@ -1119,11 +1091,7 @@ class pcrclient(apiclient):
         return await self.request(req)
 
     async def shop_buy_item(self, shop_id, bought_list: List[int]):
-        req = ShopBuyMultipleRequest()
-        req.system_id = shop_id
-        req.slot_ids = bought_list
-        req.current_currency_num = self.data.get_shop_gold(shop_id)
-        return await self.request(req)
+        return await self.shop_buy_bulk(shop_id, Counter(bought_list))
 
     async def shop_reset(self, shop_id):
         req = ShopResetRequest()
@@ -1775,7 +1743,6 @@ class pcrclient(apiclient):
                 quest_id = quest,
                 daily_clear_count = 0,
             ))
-            qinfo.__dict__['daily_recovery_count'] = 0
         else:
             if not quest in self.data.quest_dict:
                 raise AbortError(f"任务{name}未通关或不存在")
@@ -1785,12 +1752,8 @@ class pcrclient(apiclient):
                 raise AbortError(f"任务{name}未三星")
 
         info = db.quest_info[quest]
-        if db.is_talent_quest(quest): # fix
-            setattr(info, 'daily_limit', self.data.settings.talent_quest.daily_clear_limit_count)
-        elif db.is_abyss_quest(quest):
-            setattr(info, 'daily_limit', self.data.settings.abyss.daily_clear_limit_count)
-
-        if info.daily_limit and is_total:
+        daily_limit = self.data.get_quest_daily_limit(quest)
+        if daily_limit and is_total:
             times -= qinfo.daily_clear_count
         if self.quest_skip_remaining is not None:
             times = min(times, self.quest_skip_remaining)
@@ -1799,12 +1762,18 @@ class pcrclient(apiclient):
         if not stamina_coefficient: stamina_coefficient = 100
         result: List[InventoryInfo] = []
         clear_count = 0
-        async def skip(times) -> Tuple[bool, List[InventoryInfo]]:
+        async def skip(times: int, reset: bool = False) -> Tuple[bool, List[InventoryInfo]]:
             while self.data.stamina < int(math.floor((info.stamina * (stamina_coefficient / 100)))) * times:
                 if self.stamina_recover_cnt > self.data.recover_stamina_exec_count:
                     await self.recover_stamina()
                 else:
                     return True, []
+            # 确认体力足够扫荡后再消耗宝石重置。
+            if reset:
+                if db.is_talent_quest(quest):
+                    await self.talent_quest_recovery_challenge(db.get_talent_id_from_quest_id(quest))
+                else:
+                    await self.recover_challenge(quest)
             if db.is_shiori_quest(quest):
                 event = db.quest_to_event[quest].event_id
                 resp = await self.shiori_quest_skip(event, quest, times)
@@ -1835,21 +1804,20 @@ class pcrclient(apiclient):
             return False, result
 
         no_stamina = False
-        if info.daily_limit:
-            max_times = ((self.data.recover_max_time(quest) if recover else 0) + 1) * info.daily_limit - qinfo.daily_clear_count
+        if daily_limit:
+            max_times = ((self.data.recover_max_time(quest) if recover else 0) + 1) * daily_limit - qinfo.daily_clear_count
             times = min(times, max_times)
             if times <= 0:
                 raise SkipError(f"任务{name}已达最大次数")
-            remain = info.daily_limit * (qinfo.daily_recovery_count + 1) - qinfo.daily_clear_count
+            remain = daily_limit * (getattr(qinfo, 'daily_recovery_count', 0) + 1) - qinfo.daily_clear_count
+            if remain < 0:
+                raise SkipError(f"任务{name}已挑战次数超出当前上限，跳过重置")
             while times > 0:
-                if remain == 0:
-                    if db.is_talent_quest(quest):
-                        await self.talent_quest_recovery_challenge(db.get_talent_id_from_quest_id(quest))
-                    else:
-                        await self.recover_challenge(quest)
-                    remain = info.daily_limit
+                reset = remain == 0
+                if reset:
+                    remain = daily_limit
                 t = min(times, remain)
-                no_stamina, resp = await skip(t)
+                no_stamina, resp = await skip(t, reset)
                 if no_stamina:
                     break
 

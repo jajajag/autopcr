@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from dataclasses_json import dataclass_json
-from typing import List, Dict
+from typing import List, Dict, Tuple
 from abc import abstractmethod, abstractproperty
 
 from ..model.error import *
@@ -83,8 +83,14 @@ class ModuleManager:
 
     def __init__(self, config: dict):
         from .modulelistmgr import ModuleListManager
+        self._daily_warnings: List[Tuple[str, str]] = []
         self.modules_list: ModuleListManager = ModuleListManager(self)
         self.config = config
+
+    @property
+    def daily_warnings(self) -> Tuple[Tuple[str, str], ...]:
+        """本次任务此前模块的警告和中止提示，每项为（模块名，提示内容）。"""
+        return tuple(self._daily_warnings)
     
     async def __aenter__(self):
         self.client = await self.get_client()
@@ -138,21 +144,8 @@ class ModuleManager:
         return res
 
     async def do_task(self, config: dict, modules: List[Module], isAdminCall: bool = False) -> TaskResult:
-        # TW learns the authoritative resource version during login.  Complete
-        # that handshake before any campaign/calendar query consults regional
-        # master data; merely opening an account/config context stays offline.
-        from ..core.region import get_region, REGION_TW
-        client = self.client
-        activated = False
-        cache_scope = False
+        await db.enter_cache_scope()
         try:
-            if get_region() == REGION_TW:
-                await client.activate()
-                activated = True
-                await client.login()
-
-            await db.enter_cache_scope()
-            cache_scope = True
             if db.is_clan_battle_time() and self.is_clan_battle_forbidden() and not isAdminCall:
                 key = 'clan_battle' if not modules else modules[0].key
                 return TaskResult(
@@ -165,29 +158,44 @@ class ModuleManager:
                     }
                 )
 
-            if not activated:
-                await client.activate()
-                activated = True
+            client = self.client
+            activated = False
+            await client.activate()
+            activated = True
+            try:
+                self.config["stamina_relative_not_run"] = any(db.is_campaign(campaign) for campaign in self.config.get("stamina_relative_not_run_campaign_before_one_day", []))
 
-            self.config["stamina_relative_not_run"] = any(db.is_campaign(campaign) for campaign in self.config.get("stamina_relative_not_run_campaign_before_one_day", []))
+                self.config.update(config)
 
-            self.config.update(config)
+                resp: TaskResult = TaskResult(
+                        order = [],
+                        result = {}
+                )
+                self._daily_warnings.clear()
 
-            resp: TaskResult = TaskResult(
-                    order = [],
-                    result = {}
-            )
+                for module in modules:
+                    resp.order.append(module.key)
+                    resp.result[module.key] = await module.do_from(client)
+                    if resp.result[module.key].status == eResultStatus.WARNING:
+                        self._daily_warnings.extend(
+                            (module.name, entry)
+                            for entry in module.log if entry.startswith('! ')
+                        )
+                    elif resp.result[module.key].status == eResultStatus.ABORT:
+                        if module.abort_message:
+                            self._daily_warnings.append((module.name, module.abort_message))
+                        self._daily_warnings.extend(
+                            (module.name, entry)
+                            for entry in module.log
+                        )
+                    if resp.result[module.key].status == eResultStatus.PANIC:
+                        break
 
-            for module in modules:
-                resp.order.append(module.key)
-                resp.result[module.key] = await module.do_from(client)
-                if resp.result[module.key].status == eResultStatus.PANIC:
-                    break
-
-            return resp
+                return resp
+            finally:
+                self._daily_warnings.clear()
+                if activated:
+                    client.deactivate()
         finally:
-            if activated:
-                client.deactivate()
-            if cache_scope:
-                await db.exit_cache_scope()
+            await db.exit_cache_scope()
 

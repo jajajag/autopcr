@@ -13,7 +13,6 @@ from .autopcr.db.database import db
 from .autopcr.util.unit_recognizer import instance as unit_recognizer
 from .autopcr.module.accountmgr import Account, AccountManager, instance as usermgr
 from .autopcr.db.dbstart import db_start
-from .autopcr.core.region import REGION_TW
 from .autopcr.core.clientpool import instance as clientpool
 from .autopcr.util.draw import instance as drawer
 from .autopcr.util.excel_export import export_excel
@@ -23,7 +22,6 @@ import aiofiles
 from io import BytesIO
 from PIL import Image
 import nonebot
-from hypercorn.config import Config as HypercornConfig
 from nonebot import on_startup
 import hoshino
 from hoshino import HoshinoBot, Service, priv, R
@@ -40,10 +38,6 @@ from .autopcr.constants import PUBLIC_ADDRESS as ENV_PUBLIC_ADDRESS, USE_HTTPS
 
 address = ENV_PUBLIC_ADDRESS or None  # 环境变量AUTOPCR_PUBLIC_ADDRESS，不填则会自动尝试获取
 useHttps = bool(USE_HTTPS)
-
-# Quart creates Hypercorn's config inside bot.run(); set its startup default
-# before serving so database initialization has up to 600 seconds to finish.
-HypercornConfig.startup_timeout = 600
 
 server = HttpServer(qq_mod=True)
 app = nonebot.get_bot().server_app
@@ -123,7 +117,7 @@ sv = Service(
 @on_startup
 async def init():
     await db_start()
-    await db_start(REGION_TW)
+    from .autopcr.tw.db import schedule_warmup; schedule_warmup()  # [tw]
     from .autopcr.module.crons import queue_crons
     queue_crons()
 

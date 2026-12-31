@@ -147,9 +147,10 @@ class Module:
         self.need_login = True
         from .modulemgr import ModuleManager
         self._parent: ModuleManager = parent
-        self.log = []
-        self.warn = []
-        self.is_warn = False
+        self.log: List[str] = []
+        self.warn: List[str] = []
+        self.is_warn: bool = False
+        self.abort_message: str = ""
         self.table: ResultTable = ResultTable()
 
         from os.path import join
@@ -204,19 +205,15 @@ class Module:
             return True, ""
 
     async def do_from(self, client: pcrclient) -> ModuleResult:
-        # Resolve the catalog at execution time to avoid its import cycle.
-        # Membership also covers daily modules executed individually.
-        from .modules import daily_modules
-        from ..core.apiclient import daily_api_calls
-
         result: ModuleResult = ModuleResult(
                 name=self.name,
                 config = '\n'.join([f"{self.config[key].desc}: {self.get_config_display(key)}" for key in self.config]),
             )
-        interval_token = daily_api_calls.set(type(self) in daily_modules.modules)
         try:
             self.log.clear()
             self.warn.clear()
+            self.is_warn = False
+            self.abort_message = ""
 
             if self.need_login:
                 if client.logged == eLoginStatus.NOT_LOGGED or not client.data.ready:
@@ -241,6 +238,7 @@ class Module:
             result.log = str(e)
             result.status = eResultStatus.SKIP
         except AbortError as e:
+            self.abort_message = str(e)
             result.log = str(e)
             result.status = eResultStatus.ABORT
         except PanicError as e:
@@ -251,7 +249,6 @@ class Module:
             result.log = str(e)
             result.status = eResultStatus.ERROR
         finally:
-            daily_api_calls.reset(interval_token)
             result.log = ('\n'.join(self.log) + "\n" + result.log).strip() or "ok"
             result.table = self.table
 
