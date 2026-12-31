@@ -305,6 +305,76 @@ class TwCoreTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_transfer_server_id_validation(self):
+        from autopcr.tw import transfer
+
+        with self.assertRaises(transfer.TransferError):
+            asyncio.run(transfer.bind('9123456789', 'Abcd1234'))
+        with self.assertRaises(transfer.TransferError):
+            asyncio.run(transfer.bind('0123456789', 'Abcd1234'))
+
+    def test_transfer_pending_roundtrip_and_clear(self):
+        from autopcr.tw import transfer
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(transfer, 'PENDING_DIR', tmpdir):
+                # No pending dir contents -> returns 0 safely
+                self.assertEqual(transfer.clear_pending_for('00112233-4455-6677-8899-aabbccddeeff'), 0)
+
+                record = {
+                    'udid': '00112233-4455-6677-8899-aabbccddeeff',
+                    'short_udid': '123456',
+                    'signup_viewer_id': 1000000001,
+                    'chained_viewer_id': 1000000002,
+                    'server_id': 1,
+                }
+                transfer._write_pending('1234567890', record)
+                self.assertEqual(transfer._read_pending('1234567890'), record)
+
+                creds = transfer._recover_from_pending('1234567890')
+                self.assertEqual(creds.short_udid, '123456')
+                self.assertEqual(creds.viewer_id, '1000000002')
+                self.assertEqual(creds.server_id, 1)
+
+                removed = transfer.clear_pending_for('00112233-4455-6677-8899-aabbccddeeff')
+                self.assertEqual(removed, 1)
+                self.assertIsNone(transfer._read_pending('1234567890'))
+
+        # Non-existent pending dir returns cleanly
+        with patch.object(transfer, 'PENDING_DIR', os.path.join(tmpdir, 'missing')):
+            self.assertEqual(transfer.clear_pending_for('00112233-4455-6677-8899-aabbccddeeff'), 0)
+
+    def test_transfer_headers_udid_and_param(self):
+        from autopcr.tw import transfer
+
+        udid = '00112233-4455-6677-8899-aabbccddeeff'
+        packed = b'payload'
+        state = transfer._TransferState(udid=udid, server_id=1, viewer_id=0, short_udid='0')
+
+        expected_zero_param = sha1(
+            (udid + '/tool/check_agreement' + b64encode(packed).decode('ascii')).encode('utf-8')
+        ).hexdigest()
+        h_agree = transfer._build_headers(state, 'tool/check_agreement', packed)
+        self.assertIn('UDID', h_agree)
+        self.assertNotIn('SID', h_agree)
+        self.assertEqual(h_agree['PARAM'], expected_zero_param)
+
+        h_signup = transfer._build_headers(state, 'tool/signup', packed)
+        self.assertIn('UDID', h_signup)
+
+        state.viewer_id = 1234567890
+        state.sid = 'raw-sid'
+        h_get = transfer._build_headers(state, 'account/get_by_transition_code', packed)
+        self.assertNotIn('UDID', h_get)
+        self.assertEqual(h_get['SID'], 'raw-sid')
+        expected_nonzero_param = sha1(
+            (udid + '/account/get_by_transition_code' + b64encode(packed).decode('ascii') + '1234567890').encode('utf-8')
+        ).hexdigest()
+        self.assertEqual(h_get['PARAM'], expected_nonzero_param)
+
+        h_chain = transfer._build_headers(state, 'account/chain_by_transition_code', packed)
+        self.assertNotIn('UDID', h_chain)
+
 
 if __name__ == '__main__':
     unittest.main()
