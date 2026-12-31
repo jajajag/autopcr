@@ -38,6 +38,15 @@ dungeon_type: ContextVar[int] = ContextVar('tw_dungeon_type', default=1)
 daily_calls: ContextVar[bool] = ContextVar('tw_daily_calls', default=False)
 
 
+def _known_campaign_ids():
+    try:
+        from ..db.database import db
+
+        return set(db.get(REGION_TW).campaign_schedule.keys())
+    except Exception:
+        return None
+
+
 def _normalize_dungeon(target: Dict[str, Any], target_type: int) -> None:
     area_list = target.get('enter_area_info_list')
     if isinstance(area_list, list):
@@ -49,18 +58,22 @@ def _normalize_dungeon(target: Dict[str, Any], target_type: int) -> None:
         target['enter_area_id'] = area_id
 
     counts = target.get('rest_challenge_count')
-    if isinstance(counts, list) and any(
-        isinstance(item, dict) and 'dungeon_type' in item for item in counts
-    ):
-        for idx, item in enumerate(counts):
-            if isinstance(item, dict) and item.get('dungeon_type') == target_type:
-                if idx > 0:
-                    target['rest_challenge_count'] = [
-                        item,
-                        *counts[:idx],
-                        *counts[idx + 1:],
-                    ]
-                break
+    tw_format = isinstance(area_list, list) or (
+        isinstance(counts, list)
+        and any(isinstance(i, dict) and 'dungeon_type' in i for i in counts)
+    )
+    if isinstance(counts, list) and tw_format:
+        match = next(
+            (
+                i
+                for i in counts
+                if isinstance(i, dict) and i.get('dungeon_type') == target_type
+            ),
+            None,
+        )
+        if match is None:
+            match = {'dungeon_type': target_type, 'count': 0}
+        target['rest_challenge_count'] = [match, *[i for i in counts if i is not match]]
 
 
 def normalize_response(request: Request, obj: Any) -> Any:
@@ -70,6 +83,15 @@ def normalize_response(request: Request, obj: Any) -> Any:
     data = obj.get('data')
     if not isinstance(data, dict):
         return obj
+
+    campaigns = data.get('campaign_list')
+    if isinstance(campaigns, list) and campaigns:
+        known = _known_campaign_ids()
+        if known is not None:
+            dropped = [cid for cid in campaigns if cid not in known]
+            if dropped:
+                logger.warning('忽略台服数据库中尚不存在的活动: %s', dropped)
+                data['campaign_list'] = [cid for cid in campaigns if cid in known]
 
     target_type = dungeon_type.get()
     _normalize_dungeon(data, target_type)
@@ -83,9 +105,6 @@ def normalize_response(request: Request, obj: Any) -> Any:
             data['talent_quest_area_info'] = []
         if data.get('cleared_talent_quest_id_list') is None:
             data['cleared_talent_quest_id_list'] = []
-    elif path == 'load/index':
-        if data.get('quest_list') is None:
-            data['quest_list'] = []
 
     return obj
 

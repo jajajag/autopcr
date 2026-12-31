@@ -375,6 +375,159 @@ class TwCoreTests(unittest.TestCase):
         h_chain = transfer._build_headers(state, 'account/chain_by_transition_code', packed)
         self.assertNotIn('UDID', h_chain)
 
+    def test_ensure_loaded_never_downgrades(self):
+        orig_current = tw_db._current
+        orig_highest = tw_db._highest_resource_version
+        orig_last = tw_db._last_resource_version
+        orig_checked = tw_db._checked_at
+        orig_tw_db = tw_region.router._tw_db if tw_region.router is not None else None
+
+        calls = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            async def fake_update(resource_version=None, allow_mirror=True):
+                calls.append(resource_version)
+                ver = int(resource_version)
+                path = os.path.join(tmpdir, f'{ver:08d}.db')
+                if not os.path.exists(path):
+                    with closing(sqlite3.connect(path)) as conn:
+                        for table in tw_db.TW_REQUIRED_TABLES:
+                            conn.execute(f'CREATE TABLE {table} (id INTEGER PRIMARY KEY)')
+                        conn.commit()
+                return ver, path
+
+            tw_db._current = None
+            tw_db._highest_resource_version = None
+            tw_db._last_resource_version = None
+            tw_db._checked_at = 0.0
+            try:
+                with (
+                    patch.object(tw_db, '_tw_db_dir', return_value=tmpdir),
+                    patch.object(tw_db, '_update_tw_database', side_effect=fake_update),
+                    patch.object(tw_db, 'conform_schema', lambda path: None),
+                ):
+                    v1 = asyncio.run(tw_db.ensure_loaded('00620005'))
+                    v2 = asyncio.run(tw_db.ensure_loaded())
+                    v3 = asyncio.run(tw_db.ensure_loaded('00620001'))
+
+                self.assertEqual(v1, 620005)
+                self.assertEqual(v2, 620005)
+                self.assertEqual(v3, 620005)
+                self.assertEqual(tw_db._current.ver, 620005)
+                self.assertNotIn('00620001', calls)
+            finally:
+                if tw_db._current is not None and tw_db._current is not orig_current:
+                    tw_db._current.dispose()
+                tw_db._current = orig_current
+                tw_db._highest_resource_version = orig_highest
+                tw_db._last_resource_version = orig_last
+                tw_db._checked_at = orig_checked
+                if tw_region.router is not None:
+                    tw_region.router._tw_db = orig_tw_db
+
+    def test_pool_key_changes_with_udid(self):
+        from autopcr.core.sdkclient import account, platform
+
+        udid_a = '00112233-4455-6677-8899-aabbccddeeff'
+        udid_b = '11112233-4455-6677-8899-aabbccddeeff'
+        sdk_a1 = twsdkclient(account('123456', f'{udid_a}:1234567890:1', platform.Android))
+        sdk_a2 = twsdkclient(account('123456', f'{udid_a}:1234567890:1', platform.Android))
+        sdk_b = twsdkclient(account('123456', f'{udid_b}:1234567890:1', platform.Android))
+
+        self.assertEqual(sdk_a1.account, sdk_a2.account)
+        self.assertNotEqual(sdk_a1.account, sdk_b.account)
+        self.assertNotIn(udid_a, sdk_a1.account)
+        self.assertNotIn(udid_b, sdk_b.account)
+
+    def test_normalize_filters_unknown_campaigns(self):
+        req = SimpleNamespace(url='load/index')
+        with patch('autopcr.tw.client._known_campaign_ids', return_value={1, 2}):
+            out = normalize_response(req, {'data': {'campaign_list': [1, 999, 2]}})
+        self.assertEqual(out['data']['campaign_list'], [1, 2])
+
+        with patch('autopcr.tw.client._known_campaign_ids', return_value=None):
+            out2 = normalize_response(req, {'data': {'campaign_list': [1, 999, 2]}})
+        self.assertEqual(out2['data']['campaign_list'], [1, 999, 2])
+
+    def test_room_like_back_tw_skips_3114(self):
+        import autopcr.module.accountmgr  # noqa: F401
+        from autopcr.core.apiclient import ApiException
+        from autopcr.module.modules.room import room_like_back
+
+        class DummyMgr:
+            id = 't'
+
+            def get_config(self, key, default=None):
+                return default
+
+        mod = room_like_back(DummyMgr())
+        fake_tw = TwPoolClientWrapper.__new__(TwPoolClientWrapper)
+        fake_tw.room_start = AsyncMock(return_value=None)
+        fake_tw.room_like_history = AsyncMock(
+            return_value=SimpleNamespace(
+                today_like_count=0,
+                today_be_liked_count=0,
+                be_liked_history=[],
+            )
+        )
+        fake_tw.room_visit = AsyncMock(
+            return_value=SimpleNamespace(
+                room_user_info=SimpleNamespace(
+                    viewer_id=1001,
+                    name='TestUser',
+                    today_like_flag=0,
+                )
+            )
+        )
+        fake_tw.room_like = AsyncMock(
+            side_effect=ApiException('满了', 5, 3114)
+        )
+        fake_tw.serialize_reward_summary = AsyncMock(return_value='')
+
+        asyncio.run(mod.do_task(fake_tw))
+        self.assertEqual(fake_tw.room_like.await_count, 30)
+        self.assertTrue(mod.is_warn)
+
+    def test_normalize_inserts_missing_dungeon_type(self):
+        req = SimpleNamespace(url='home/index')
+        payload = {
+            'data': {
+                'dungeon_info': {
+                    'rest_challenge_count': [{'dungeon_type': 1, 'count': 1}],
+                }
+            }
+        }
+        token = dungeon_type.set(2)
+        try:
+            out = normalize_response(req, payload)
+        finally:
+            dungeon_type.reset(token)
+
+        counts = out['data']['dungeon_info']['rest_challenge_count']
+        self.assertEqual(counts[0], {'dungeon_type': 2, 'count': 0})
+        self.assertIn({'dungeon_type': 1, 'count': 1}, counts)
+
+    def test_on_account_update_username_only(self):
+        from autopcr.tw import hooks
+
+        existing = SimpleNamespace(
+            channel='台服',
+            username='123456',
+            password='00112233-4455-6677-8899-aabbccddeeff:1234567890:1',
+        )
+        err = asyncio.run(
+            hooks.on_account_update(
+                existing, {'username': 'abc', 'password': '********'}
+            )
+        )
+        self.assertIsNotNone(err)
+
+        ok = asyncio.run(
+            hooks.on_account_update(
+                existing, {'username': '333444', 'password': '********'}
+            )
+        )
+        self.assertIsNone(ok)
+
 
 if __name__ == '__main__':
     unittest.main()

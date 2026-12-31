@@ -52,6 +52,7 @@ TW_MAX_MIRROR_DATABASE_SIZE = 128 * 1024 * 1024
 
 _db_lock = asyncio.Lock()
 _checked_at: float = 0.0
+_highest_resource_version: Optional[str] = None
 _last_resource_version: Optional[str] = None
 _current: Optional['TwDbMgr'] = None
 
@@ -529,6 +530,20 @@ def _tw_official_version(resource_version: object = None) -> str:
     )
 
 
+def _effective_resource_version(resource_version: object = None) -> str:
+    candidates = []
+    if resource_version is not None:
+        try:
+            candidates.append(_tw_official_version(resource_version))
+        except ValueError:
+            pass
+    if _highest_resource_version is not None:
+        candidates.append(_highest_resource_version)
+    if not candidates:
+        return _tw_official_version(None)
+    return max(candidates, key=int)
+
+
 def _tw_bundle_cache_path(resource_version: str, xxhash64: str) -> str:
     return os.path.join(
         _tw_db_dir(),
@@ -742,9 +757,17 @@ def _activate_db(path: str, version: int) -> None:
 
 
 async def ensure_loaded(resource_version: object = None) -> int:
-    global _checked_at, _last_resource_version
+    global _checked_at, _highest_resource_version, _last_resource_version
 
-    requested_resource_version = _tw_official_version(resource_version)
+    if (
+        resource_version is None
+        and _current is not None
+        and _current.ver is not None
+    ):
+        return _current.ver
+
+    requested_resource_version = _effective_resource_version(resource_version)
+    _highest_resource_version = requested_resource_version
     requested_cache = _tw_database_path(
         'official', int(requested_resource_version)
     )

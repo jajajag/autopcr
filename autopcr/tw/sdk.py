@@ -172,7 +172,7 @@ class twsdkclient(sdkclient):
                 ).encode('utf-8')
             ).hexdigest()
             return f'tw-invalid:{digest}'
-        return f'tw:{self.server_id}:{self.viewer_id}'
+        return f'tw:{self.server_id}:{self.viewer_id}:{self.id[:12]}'
 
     @property
     def id(self) -> str:

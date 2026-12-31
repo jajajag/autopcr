@@ -1,5 +1,6 @@
 from typing import Dict, Optional, Tuple
 
+from ..core.apiclient import ApiException
 from ..db.database import db
 from ..db.models import BattlepassSeason
 from ..model.common import UserBattlepassInfo, UserBattlepassLineInfo
@@ -14,6 +15,8 @@ from .client import TwPoolClientWrapper, dungeon_type
 
 
 _OVERRIDDEN = False
+_ROOM_LIKE_DAILY_LIMIT = 10
+_ROOM_LIKE_ATTEMPT_LIMIT = 30
 
 
 def tw_override(target):
@@ -225,6 +228,53 @@ async def _seasonpass_reward_tw(self, client: TwPoolClientWrapper, orig):
     raise SkipError('没有可领取的赛季通行证奖励')
 
 
+async def _room_like_back_tw(self, client: TwPoolClientWrapper, orig):
+    await client.room_start()
+    result = []
+    like_user = []
+    like_history = await client.room_like_history()
+    cnt = like_history.today_like_count or 0
+    be_liked_history = list(like_history.be_liked_history or [])
+    be_liked_count = min(
+        like_history.today_be_liked_count or 0,
+        len(be_liked_history),
+    )
+    pos = 0
+    attempts = 0
+    if cnt >= _ROOM_LIKE_DAILY_LIMIT:
+        raise SkipError(f'今日已点赞{cnt}次')
+    while cnt < _ROOM_LIKE_DAILY_LIMIT and attempts < _ROOM_LIKE_ATTEMPT_LIMIT:
+        viewer_id = 0
+        if pos < be_liked_count:
+            viewer_id = be_liked_history[pos].viewer_id
+            pos += 1
+        user = await client.room_visit(viewer_id)
+        attempts += 1
+        if user.room_user_info.today_like_flag:
+            continue
+        try:
+            resp = await client.room_like(user.room_user_info.viewer_id)
+            result += resp.reward_list
+            like_user.append(user.room_user_info.name)
+            cnt += 1
+        except ApiException as e:
+            if (
+                e.result_code == 3114
+                or e.status == 5
+                or str(e).startswith('此玩家未读取的点赞数')
+            ):
+                continue
+            raise
+
+    if cnt < _ROOM_LIKE_DAILY_LIMIT:
+        self._warn(f'公会小屋点赞仅完成{cnt}/{_ROOM_LIKE_DAILY_LIMIT}次')
+    if result:
+        summary = await client.serialize_reward_summary(result)
+        self._log(f"为【{'|'.join(like_user)}】点赞，获得了:\n" + summary)
+    elif like_user:
+        self._log(f"为【{'|'.join(like_user)}】点赞")
+
+
 def install_overrides() -> None:
     """Register TW module overrides (idempotent)."""
     global _OVERRIDDEN
@@ -233,6 +283,7 @@ def install_overrides() -> None:
 
     from ..module.modules.daily import seasonpass_accept, seasonpass_reward
     from ..module.modules.gacha import monthly_gacha
+    from ..module.modules.room import room_like_back
     from ..module.modules.shop import travel_shop
     from ..module.modules.sweep import special_underground_skip
 
@@ -246,6 +297,7 @@ def install_overrides() -> None:
         finally:
             dungeon_type.reset(token)
 
+    tw_override(room_like_back)(_room_like_back_tw)
     tw_override(seasonpass_accept)(_seasonpass_accept_tw)
     tw_override(seasonpass_reward)(_seasonpass_reward_tw)
     _OVERRIDDEN = True

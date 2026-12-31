@@ -95,7 +95,7 @@ async def on_account_update(account_data, data: dict) -> Optional[str]:
     username = str(data.get('username', account_data.username) or '')
     password_provided = 'password' in data and data['password'] != '*' * 8
     if not password_provided:
-        if 'channel' in data and account_data.channel != TWSDK:
+        if 'username' in data or ('channel' in data and account_data.channel != TWSDK):
             try:
                 parse_credentials(username, account_data.password)
             except ValueError as ex:

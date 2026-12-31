@@ -6,6 +6,7 @@ _REQUIRED_OVERRIDES = (
     ('autopcr.module.modules.daily', 'seasonpass_accept'),
     ('autopcr.module.modules.daily', 'seasonpass_reward'),
     ('autopcr.module.modules.gacha', 'monthly_gacha'),
+    ('autopcr.module.modules.room', 'room_like_back'),
     ('autopcr.module.modules.shop', 'travel_shop'),
     ('autopcr.module.modules.sweep', 'special_underground_skip'),
 )
