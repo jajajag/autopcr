@@ -19,7 +19,7 @@ def install() -> None:
     from ..module.modulebase import Module
     from ..module.modules import daily_modules
     from ..sdk.sdkclients import sdkclients
-    from . import migrate, modules
+    from . import modules
     from .client import daily_calls
     from .sdk import twsdkclient
 
@@ -40,11 +40,6 @@ def install() -> None:
             daily_calls.reset(token)
 
     Module.do_from = _do_from_with_interval
-
-    try:
-        migrate.migrate_accounts()
-    except Exception:
-        logger.exception('TW account migration failed')
 
     _INSTALLED = True
 
@@ -119,5 +114,6 @@ async def on_account_update(account_data, data: dict) -> Optional[str]:
             data['password'] = creds.password_field()
             return None
         except Exception as ex:
+            logger.exception('台服引继失败')
             return f'台服引继失败：{ex}'
     return '台服请填写 SHORT_UDID + UDID:VIEWER_ID:SERVER_ID，或 引继码(10位) + 引继密码(8-16位)'

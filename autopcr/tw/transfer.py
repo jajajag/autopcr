@@ -279,19 +279,20 @@ async def _fetch_preview(
     code: str,
     raw_password: str,
 ) -> Dict[str, Any]:
+    hashed_password = password_hash(raw_password)
     obj = await _post(
         session,
         state,
         'account/get_by_transition_code',
         {
             'input_viewer_id': int(code),
-            'password': password_hash(raw_password),
+            'password': hashed_password,
         },
     )
     data = obj.get('data') or {}
     return {
         'chained_viewer_id': int(data['chained_viewer_id']),
-        'password': data['password'],
+        'password': data.get('password') or hashed_password,
         'name': data.get('name', ''),
         'team_level': data.get('team_level'),
         'tutorial_flag': data.get('tutorial_flag'),
