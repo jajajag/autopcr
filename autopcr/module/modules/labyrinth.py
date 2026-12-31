@@ -28,7 +28,7 @@ LABYRINTH_BLOCK_TYPE_NAME = {
 @singlechoice('labyrinth_reroll_max_count', '重开上限', 100, [100, 500, 1000, 2000])
 @booltype('labyrinth_reroll_perfect_start', '完美开局', False)
 @LabyrinthGuildConfig('labyrinth_reroll_guild_id', '公会', 5)
-@singlechoice('labyrinth_reroll_difficulty', '难度', 5, [1, 2, 3, 4, 5])
+@singlechoice('labyrinth_reroll_difficulty', '难度', 5, list(range(1, 11)))
 class labyrinth_start_reroll(Module):
     AREA_REQUIREMENTS: Dict[int, Dict[int, Set[eLabyrinthBlockType]]] = {
         1: {
@@ -62,8 +62,8 @@ class labyrinth_start_reroll(Module):
             2: {eLabyrinthBlockType.TICKET},
             3: {eLabyrinthBlockType.HARD_QUEST},
             4: {eLabyrinthBlockType.EVENT},
-            5: {eLabyrinthBlockType.HARD_QUEST},
-            6: {eLabyrinthBlockType.NORMAL_QUEST},
+            5: {eLabyrinthBlockType.NORMAL_QUEST, eLabyrinthBlockType.HARD_QUEST},
+            6: {eLabyrinthBlockType.NORMAL_QUEST, eLabyrinthBlockType.HARD_QUEST},
             7: {eLabyrinthBlockType.TICKET},
             8: {eLabyrinthBlockType.SHOP},
         },
@@ -129,7 +129,7 @@ class labyrinth_start_reroll(Module):
         ]
         if not cleared:
             return 1
-        return min(max(cleared) + 1, 5)
+        return min(max(cleared) + 1, 10)
 
     def _build_expected_block_types(self, third_block_type: str, second_block_type: str) -> Dict[int, Dict[int, Set[eLabyrinthBlockType]]]:
         expected = {
@@ -179,6 +179,14 @@ class labyrinth_start_reroll(Module):
             column = block.column
             if column in expected:
                 if perfect_start and self._block_type(block) not in expected_block_types[area][column]:
+                    return None
+
+            # Area 4 columns 5/6 must contain one normal and one EX battle,
+            # in either order, on the same reachable route.
+            if perfect_start and area == 4 and column == 6:
+                if not path or {self._block_type(path[-1]), self._block_type(block)} != {
+                    eLabyrinthBlockType.NORMAL_QUEST, eLabyrinthBlockType.HARD_QUEST,
+                }:
                     return None
 
             if column == last_column:

@@ -1,3 +1,9 @@
 .vscode/
 .github/
 .dockerignore
+.env
+.env.*
+!.env.example
+*tw.sonet.princessconnect*.playerprefs.xml
+*.autopcrcfg
+/tw570.json

@@ -20,3 +20,11 @@ autopcr/http_server/client_version
 .pixi
 
 .vscode/
+.env
+.env.*
+!.env.example
+*tw.sonet.princessconnect*.playerprefs.xml
+*.autopcrcfg
+/tw570.json
+/data/libil2cpp.so
+/data/global-metadata.dat
