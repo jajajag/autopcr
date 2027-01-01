@@ -47,6 +47,28 @@ def _known_campaign_ids():
         return None
 
 
+# Only these endpoints carry campaign_list as List[int] (campaign ids).
+# travel/* responses reuse the name for List[TravelCampaignInfo] (dicts).
+_CAMPAIGN_ID_LIST_PATHS = frozenset({'load/index', 'load/next_day_index'})
+
+
+def _filter_unknown_campaigns(data: Dict[str, Any]) -> None:
+    campaigns = data.get('campaign_list')
+    if not isinstance(campaigns, list) or not campaigns:
+        return
+    if not all(
+        isinstance(cid, int) and not isinstance(cid, bool) for cid in campaigns
+    ):
+        return
+    known = _known_campaign_ids()
+    if known is None:
+        return
+    dropped = [cid for cid in campaigns if cid not in known]
+    if dropped:
+        logger.warning('忽略台服数据库中尚不存在的活动: %s', dropped)
+        data['campaign_list'] = [cid for cid in campaigns if cid in known]
+
+
 def _normalize_dungeon(target: Dict[str, Any], target_type: int) -> None:
     area_list = target.get('enter_area_info_list')
     if isinstance(area_list, list):
@@ -84,14 +106,9 @@ def normalize_response(request: Request, obj: Any) -> Any:
     if not isinstance(data, dict):
         return obj
 
-    campaigns = data.get('campaign_list')
-    if isinstance(campaigns, list) and campaigns:
-        known = _known_campaign_ids()
-        if known is not None:
-            dropped = [cid for cid in campaigns if cid not in known]
-            if dropped:
-                logger.warning('忽略台服数据库中尚不存在的活动: %s', dropped)
-                data['campaign_list'] = [cid for cid in campaigns if cid in known]
+    path = request.url.lstrip('/').split('?', 1)[0]
+    if path in _CAMPAIGN_ID_LIST_PATHS:
+        _filter_unknown_campaigns(data)
 
     target_type = dungeon_type.get()
     _normalize_dungeon(data, target_type)
@@ -99,7 +116,6 @@ def normalize_response(request: Request, obj: Any) -> Any:
     if isinstance(dungeon_info, dict):
         _normalize_dungeon(dungeon_info, target_type)
 
-    path = request.url.lstrip('/').split('?', 1)[0]
     if path == 'home/index':
         if data.get('talent_quest_area_info') is None:
             data['talent_quest_area_info'] = []
